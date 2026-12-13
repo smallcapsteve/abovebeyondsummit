@@ -82,13 +82,13 @@ function fmt(v) {
 }
 
 const GOLD = '#c8a24c', DARK = '#111111';
-function shell(inner) {
+function shell(inner, brand, footer) {
   return '<div style="background:#f4f4f5;padding:24px 0;font-family:Helvetica,Arial,sans-serif;color:#1a1a1a;">' +
     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;margin:0 auto;background:#fff;border-radius:12px;overflow:hidden;border:1px solid #e5e5e5;">' +
-    '<tr><td style="background:' + DARK + ';padding:22px 28px;"><div style="color:#fff;font-size:20px;font-weight:700;letter-spacing:1px;">ABOVE &amp; BEYOND <span style="color:' + GOLD + ';">SUMMIT</span></div>' +
+    '<tr><td style="background:' + DARK + ';padding:22px 28px;"><div style="color:#fff;font-size:20px;font-weight:700;letter-spacing:1px;">ABOVE &amp; BEYOND <span style="color:' + GOLD + ';">' + (brand || 'SUMMIT') + '</span></div>' +
     '<div style="color:#9a9a9a;font-size:11px;letter-spacing:3px;text-transform:uppercase;margin-top:4px;">Mining · Investments · Opportunities</div></td></tr>' +
     '<tr><td style="padding:28px;">' + inner + '</td></tr>' +
-    '<tr><td style="background:#fafafa;padding:18px 28px;border-top:1px solid #eee;color:#888;font-size:12px;">November 22–24, 2026 · Andaz Scottsdale Resort · Scottsdale, Arizona<br>Presented by theDeepDive.ca</td></tr></table></div>';
+    '<tr><td style="background:#fafafa;padding:18px 28px;border-top:1px solid #eee;color:#888;font-size:12px;">' + (footer || 'November 22–24, 2026 · Andaz Scottsdale Resort · Scottsdale, Arizona') + '<br>Presented by theDeepDive.ca</td></tr></table></div>';
 }
 
 function confirmHtml(d, co) {
@@ -237,11 +237,89 @@ async function handleVipCheckout(d, res) {
   }
 }
 
+// ---- Free lunch/dinner events (landing pages like /feb2027) ----
+// RSVPs are saved to rsvps.jsonl and emailed to the organizers with running seat counts.
+// cfg.rsvpNotify (optional array) adds more organizer addresses on top of cfg.notifyEmail.
+const RSVP_LOG = path.join(DIR, 'rsvps.jsonl');
+const RSVP_EVENTS = {
+  feb2027: {
+    title: 'Protecting Your Wealth with Precious Metals',
+    date: 'Wednesday, February 10, 2027',
+    venue: 'MountainView Clubhouse',
+    address: '38759 S. MountainView Blvd., SaddleBrooke, AZ 85739',
+    sessions: { lunch: 'Lunch — 12 noon', dinner: 'Dinner — 6 pm' },
+    phone: '520-576-0155'
+  }
+};
+
+function rsvpTotals(eventId) {
+  const t = {};
+  try {
+    fs.readFileSync(RSVP_LOG, 'utf8').split('\n').forEach(line => {
+      if (!line) return;
+      try { const r = JSON.parse(line); if (r.event === eventId) t[r.session] = (t[r.session] || 0) + (r.seats || 1); } catch (e) {}
+    });
+  } catch (e) {}
+  return t;
+}
+
+function rsvpConfirmHtml(d, ev) {
+  return shell(
+    '<p style="font-size:16px;margin:0 0 16px;">Hi ' + esc(d.name) + ',</p>' +
+    '<p style="font-size:15px;line-height:1.6;margin:0 0 16px;">Thank you for your RSVP — your seat request for <strong>' + esc(ev.title) + '</strong> has been received.</p>' +
+    '<div style="background:#faf6ec;border-left:3px solid ' + GOLD + ';padding:14px 16px;margin:20px 0;font-size:14px;line-height:1.7;">' +
+    '<strong>' + esc(ev.date) + '</strong><br>' + esc(ev.sessions[d.session]) + ' · ' + esc(d.seats) + (d.seats > 1 ? ' seats' : ' seat') + '<br>' +
+    esc(ev.venue) + '<br>' + esc(ev.address) + '</div>' +
+    '<p style="font-size:15px;line-height:1.6;margin:0 0 16px;">Free to attend — no purchase required. Wine and cocktails will also be available.</p>' +
+    '<p style="font-size:15px;line-height:1.6;margin:0 0 16px;">Need to change or cancel? Call or text <a href="tel:+1' + ev.phone.replace(/\D/g, '') + '" style="color:' + GOLD + ';">' + esc(ev.phone) + '</a>.</p>' +
+    '<p style="font-size:15px;margin:0;">— The Above &amp; Beyond Events Team</p>',
+    'EVENTS', esc(ev.date) + ' · ' + esc(ev.venue) + ' · SaddleBrooke, Arizona');
+}
+
+function rsvpNotifyHtml(d, ev, totals) {
+  const rows = [['Name', d.name], ['Session', ev.sessions[d.session]], ['Seats', d.seats], ['Phone', d.phone], ['Email', d.email || '—'], ['Heard about it', d.heard || '—'], ['Submitted', d.submitted_at]]
+    .map(([k, v]) => '<tr><td style="padding:6px 10px;border-bottom:1px solid #eee;color:#666;font-size:13px;">' + k + '</td><td style="padding:6px 10px;border-bottom:1px solid #eee;font-size:13px;">' + esc(v) + '</td></tr>').join('');
+  const tally = Object.keys(ev.sessions).map(k => esc(ev.sessions[k]) + ': <strong>' + (totals[k] || 0) + '</strong> seats').join('<br>');
+  return shell('<p style="font-size:16px;margin:0 0 6px;font-weight:700;">New RSVP — ' + esc(ev.date) + '</p><table width="100%" style="border-collapse:collapse;margin:14px 0 20px;">' + rows + '</table>' +
+    '<div style="background:#faf6ec;border-left:3px solid ' + GOLD + ';padding:14px 16px;font-size:14px;line-height:1.7;"><strong>Running totals</strong><br>' + tally + '</div>',
+    'EVENTS', esc(ev.date) + ' · ' + esc(ev.venue));
+}
+
+async function handleRsvp(d, ip, res) {
+  const ev = RSVP_EVENTS[String(d.event || '')];
+  const spamReason = d._honey ? 'honeypot' : (rateLimited(ip) ? 'rate-limit' : looksLikeSpam(d));
+  if (spamReason) {
+    try { fs.appendFileSync(SPAM_LOG, JSON.stringify({ reason: spamReason, ip: ip, at: new Date().toISOString(), d: d }) + '\n'); } catch (e) {}
+    res.writeHead(200); return res.end(JSON.stringify({ ok: true }));
+  }
+  const r = {
+    event: String(d.event || ''),
+    name: String(d.name || '').trim().slice(0, 120),
+    phone: String(d.phone || '').trim().slice(0, 40),
+    email: String(d.email || '').trim().slice(0, 200),
+    session: String(d.session || ''),
+    seats: parseInt(d.seats, 10),
+    heard: String(d.heard || '').trim().slice(0, 120),
+    submitted_at: new Date().toISOString()
+  };
+  if (!ev || !r.name || r.phone.replace(/\D/g, '').length < 7 || !ev.sessions[r.session] || !(r.seats >= 1 && r.seats <= 4) ||
+      (r.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(r.email))) {
+    res.writeHead(400); return res.end(JSON.stringify({ error: 'Please fill in your name, phone number, and choose lunch or dinner.' }));
+  }
+  try { fs.appendFileSync(RSVP_LOG, JSON.stringify(r) + '\n'); } catch (e) { console.error('rsvplog', e); }
+  const totals = rsvpTotals(r.event);
+  const subject = 'RSVP: ' + (r.session === 'lunch' ? 'Lunch' : 'Dinner') + ' Feb 10 — ' + r.name + ' (' + r.seats + ')';
+  [cfg.notifyEmail].concat(cfg.rsvpNotify || []).forEach(to =>
+    sendEmail(to, subject, rsvpNotifyHtml(r, ev, totals), r.email || cfg.replyTo).catch(e => console.error('rsvpNotify', e)));
+  if (r.email) sendEmail(r.email, "You're on the list — " + ev.title, rsvpConfirmHtml(r, ev), cfg.replyTo).catch(e => console.error('rsvpConfirm', e));
+  res.writeHead(200); res.end(JSON.stringify({ ok: true }));
+}
+
 http.createServer((req, res) => {
   res.setHeader('Content-Type', 'application/json');
   if (req.method === 'GET' && req.url.startsWith('/api/vip-status')) return handleVipStatus(res);
-  const isRegister = req.url.startsWith('/api/register'), isCheckout = req.url.startsWith('/api/checkout'), isVip = req.url.startsWith('/api/vip-checkout');
-  if (req.method !== 'POST' || (!isRegister && !isCheckout && !isVip)) { res.writeHead(404); return res.end(JSON.stringify({ error: 'Not found' })); }
+  const isRegister = req.url.startsWith('/api/register'), isCheckout = req.url.startsWith('/api/checkout'), isVip = req.url.startsWith('/api/vip-checkout'), isRsvp = req.url.startsWith('/api/rsvp');
+  if (req.method !== 'POST' || (!isRegister && !isCheckout && !isVip && !isRsvp)) { res.writeHead(404); return res.end(JSON.stringify({ error: 'Not found' })); }
   let body = '';
   req.on('data', c => { body += c; if (body.length > 512000) req.destroy(); });
   req.on('end', async () => {
@@ -250,6 +328,7 @@ http.createServer((req, res) => {
     if (isCheckout) return handleCheckout(d, res);
     if (isVip) return handleVipCheckout(d, res);
     const ip = req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    if (isRsvp) return handleRsvp(d, ip, res);
     const spamReason = d._honey ? 'honeypot' : (rateLimited(ip) ? 'rate-limit' : looksLikeSpam(d));
     if (spamReason) {
       try { fs.appendFileSync(SPAM_LOG, JSON.stringify({ reason: spamReason, ip: ip, at: new Date().toISOString(), d: d }) + '\n'); } catch (e) {}
